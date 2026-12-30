@@ -98,8 +98,11 @@ def run(args, keys_text):
                                        error=str(e)[:300]))
                     status = f"FAILED {str(e)[:120]}"
                 rate = max(count, 1) / max(time.time() - started, 1)
+                # the first replies say nothing about speed: 30 requests are still running
+                left = f"~{int((len(todo) - count) / rate / 60)} min left ({rate * 60:.0f} pages/min)" \
+                    if count >= min(40, len(todo)) else "measuring speed"
                 print(f"[{count}/{len(todo)}] {units[i]['folder'][:30]} | {units[i]['locator'][:45]} "
-                      f"| {status} | ~{int((len(todo) - count) / rate / 60)} min left", flush=True)
+                      f"| {status} | {left}", flush=True)
                 if count and count % 25 == 0:
                     print("  " + pool.summary(), flush=True)
     except KeyboardInterrupt:
@@ -107,6 +110,7 @@ def run(args, keys_text):
         print("\nStopping: building the bundle from what is finished...", flush=True)
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
+        pool.close()
 
     results = [(units[i], *done[i]) for i in sorted(done)]
     report = dict(complete=len(done) == len(units), selected=len(units), stopped=stop,

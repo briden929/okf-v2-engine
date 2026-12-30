@@ -4,6 +4,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,6 +47,8 @@ class Fake(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["content-length"])))
         key = self.headers.get("x-api-key") or self.headers["Authorization"].split()[1]
         Fake.calls.append((key, self.path, request, dict(self.headers)))
+        if key == "HANG":
+            time.sleep(1.5)
         if key == "BUSY":
             return self.reply(503, {"error": "queue full"})
         if key == "BAD":
@@ -183,6 +186,15 @@ class EngineTest(unittest.TestCase):
         self.assertIn("no usable model", pool.keys[0].dead)
         self.assertEqual(sum(c[0] == "BUSY" for c in Fake.calls), 1)   # rests after failing
         self.assertIn("2 dropped", pool.summary())
+
+    def test_a_stuck_key_is_raced_by_another(self):
+        pool = Pool(parse_keys(f"custom:HANG {self.url} model=slow\ncustom:GOOD {self.url} model=fast"),
+                    hedge_after=0.2)
+        began = time.time()
+        _, model = pool.json("sys", "Niacinamide page")
+        self.assertEqual(model, "custom/fast")
+        self.assertLess(time.time() - began, 1.2)
+        pool.close()
 
     def test_units_and_qualifiers(self):
         for claim, quote in [

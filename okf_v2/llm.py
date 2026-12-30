@@ -3,6 +3,7 @@ import json
 import re
 import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import requests
 
@@ -166,11 +167,14 @@ def parse_json(text):
 
 
 class Pool:
-    def __init__(self, keys, timeout=90, attempts=12, sleep=time.sleep):
+    def __init__(self, keys, timeout=90, attempts=12, sleep=time.sleep, hedge_after=25,
+                 deadline=180):
         if not keys:
             raise ValueError("no API keys given")
         self.keys, self.timeout, self.attempts, self.sleep = keys, timeout, attempts, sleep
         self.lock = threading.Lock()
+        self.hedge_after, self.deadline = hedge_after, deadline
+        self.hedger = ThreadPoolExecutor(max_workers=96)
 
     def _take(self, avoid):
         while True:
@@ -265,10 +269,33 @@ class Pool:
             raise ValueError("reply cut off (finish_reason=length)")
         return choice["message"]["content"] or ""
 
+    def close(self):
+        self.hedger.shutdown(wait=False, cancel_futures=True)
+
     def json(self, system, user):
-        """Ask until one key gives a parsable JSON object. Returns (object, 'provider/model')."""
+        """Returns (object, 'provider/model'). A slow request gets a second key racing it."""
+        if not self.hedge_after or len(self.keys) < 2:
+            return self._ask(system, user)
+        first = self.hedger.submit(self._ask, system, user)
+        if wait([first], timeout=self.hedge_after).done:
+            return first.result()
+        pending, error = {first, self.hedger.submit(self._ask, system, user)}, None
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                try:
+                    return future.result()          # the first good answer wins
+                except AllKeysDead:
+                    raise
+                except Exception as e:
+                    error = e
+        raise error
+
+    def _ask(self, system, user):
+        """Ask until one key gives a parsable JSON object, or the time for this request is up."""
         tried, last, failures, bad_requests = set(), "", 0, 0
-        while failures < self.attempts:
+        end = time.time() + self.deadline
+        while failures < self.attempts and time.time() < end:
             key = self._take(tried)
             tried.add(key.name)
             try:
@@ -338,7 +365,7 @@ class Pool:
             finally:
                 with self.lock:
                     key.busy -= 1
-        raise UnitFailed(last or "no attempt succeeded")
+        raise UnitFailed(last or "no key answered in time")
 
     def stats(self):
         return [dict(key=k.name, model=k.model, ok=k.ok, errors=k.errors, rate_limited=k.limited,
