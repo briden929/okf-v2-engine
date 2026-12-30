@@ -10,6 +10,7 @@ import yaml
 FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.S)
 # everything after these headings in a PDF page file is a second copy of the same page
 EXTRA = re.compile(r"\n## (?:Plain PDF text|Native PDF text|OCR text from page images)|\n\* \[Table ")
+OCR_PART = re.compile(r"\n## OCR text from page images[^\n]*\n(.*?)(?=\n## |\n\* \[Table |\Z)", re.S)
 CITE_LINE = re.compile(r"(?:\b(?:19|20)\d\d\b.*(?:;|:)\s?\d+)|\bet al\b|\bdoi\b|https?://", re.I)
 
 
@@ -97,11 +98,14 @@ def load_book(name, kind, path):
     raw, skipped = [], collections.Counter()
     for rel, markdown in (_from_folder(path) if kind == "folder" else _from_zip(path)):
         front, body = parse(markdown)
+        image_text = ""
         type_ = str(front.get("type", "")).lower()
         if type_ == "page":
             if "OCR text of this page is not reliable" in body:
                 skipped["unreliable OCR"] += 1
                 continue
+            found = OCR_PART.search(body)
+            image_text = found.group(1) if found else ""
             body = EXTRA.split(body.split("## Text", 1)[-1])[0]
             locator, order = f"PDF page {front.get('page')}", front.get("page") or 0
         elif type_ == "topic":
@@ -113,6 +117,9 @@ def load_book(name, kind, path):
             continue
         raw.append(dict(book=str(front.get("book") or name), folder=name, path=rel, locator=locator,
                         chapter=str(front.get("chapter") or ""), order=order, body=body))
+        if image_text.strip():      # words inside figures and table images: kept, never trusted
+            raw.append(dict(raw[-1], body=image_text, unchecked_ocr=True,
+                            locator=f"{locator} (image OCR, unchecked)"))
 
     # a short line repeated on many pages is a running header or footer
     seen = collections.Counter()
@@ -136,6 +143,15 @@ def chunks(text, size=7000):
     """Split a long page or topic at blank lines so no model has to cut its reply."""
     out, current = [], ""
     for block in text.split("\n\n"):
+        lines = block.split("\n")
+        if len(block) > size and len(lines) > 3 and all(l.startswith("|") for l in lines):
+            head, part = "\n".join(lines[:2]), []       # every piece of a table keeps its header
+            for row in lines[2:]:
+                if part and len(head) + len("\n".join(part + [row])) >= size:
+                    out += ([current] if current else []) + [head + "\n" + "\n".join(part)]
+                    current, part = "", []
+                part.append(row)
+            block = head + "\n" + "\n".join(part)
         while len(block) > size:
             cut = block.rfind(". ", 0, size) + 1 or size
             out.append(block[:cut])

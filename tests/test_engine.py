@@ -12,8 +12,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import run  # noqa: E402
-from okf_v2.extract import check  # noqa: E402
+from okf_v2.extract import check, extract  # noqa: E402
 from okf_v2.llm import AllKeysDead, Pool, parse_json, parse_keys  # noqa: E402
+from okf_v2.sources import chunks, load_book  # noqa: E402
 
 SENTENCE = "Niacinamide at 4% reduces the appearance of hyperpigmentation in human skin."
 PAGE = ("Niacinamide is a form of vitamin B3 that is widely used in topical products. " + SENTENCE +
@@ -146,6 +147,52 @@ class EngineTest(unittest.TestCase):
         self.assertIn("all keys stopped", report["stopped"])
         with self.assertRaises(AllKeysDead):
             Pool(parse_keys(f"custom:BAD {self.url} model=m")).json("s", "u")
+
+    def test_units_and_qualifiers(self):
+        for claim, quote in [
+                ("The dose is 5 mg per application.", "The dose is 5 g per application."),
+                ("Apply it for 30 days before testing.", "Apply it for 30 minutes before testing."),
+                ("The filter is used at 5% in creams.", "The filter is used at up to 5% in creams."),
+                ("The extract improves skin hydration.", "The extract may improve skin hydration."),
+                ("The extract protects the skin cells.", "The extract protects the skin cells in vitro.")]:
+            self.assertNotEqual(check(dict(claim=claim, quote=quote), quote), "", claim)
+        quote = "The filter may be used at 5 to 10% in creams for 2 hours."
+        self.assertEqual(check(dict(claim="The filter may be used at 5%-10% for 2 h.", quote=quote), quote), "")
+
+    def test_missing_verdict_is_held_and_bad_reply_is_an_error(self):
+        class Stub:
+            def __init__(self, *replies):
+                self.replies = list(replies)
+
+            def json(self, system, user):
+                return self.replies.pop(0), "stub/model"
+
+        unit = dict(book="B", locator="PDF page 1", text=PAGE)
+        found = {"facts": [dict(claim=SENTENCE, quote=SENTENCE)]}
+        accepted, rejected = extract(Stub(found, {"verdicts": []}), unit)
+        self.assertEqual(accepted, [])
+        self.assertTrue(rejected[0]["reason"].startswith("held"))
+        accepted, rejected = extract(Stub(found, {"verdicts": [{"i": "0", "supported": True}]}), unit)
+        self.assertEqual(len(accepted), 1)
+        accepted, rejected = extract(Stub(found), dict(unit, unchecked_ocr=True), judge=False)
+        self.assertEqual((accepted, len(rejected)), ([], 1))
+        with self.assertRaises(ValueError):
+            extract(Stub({"answer": "none"}), unit)
+
+    def test_tables_survive_and_image_ocr_is_marked(self):
+        pages = self.root / "pages"
+        pages.mkdir()
+        (pages / "page_0001.md").write_text(
+            f"---\ntype: Page\nbook: B\npage: 1\n---\n\n## Text\n\n{PAGE}\n\n| Filter | Max |\n|---|---|\n"
+            f"| Avobenzone | 3% |\n\n## OCR text from page images (not checked)\n\n{PAGE}\n\n"
+            "* [Table 1](/tables/x.md)\n", encoding="utf-8")
+        units, _ = load_book("B", "folder", self.root)
+        self.assertIn("| Avobenzone | 3% |", units[0]["text"])
+        self.assertEqual([bool(u.get("unchecked_ocr")) for u in units], [False, True])
+        rows = "\n".join(["| Filter | Max |", "|---|---|"] + [f"| filter {i} | {i}% |" for i in range(200)])
+        parts = chunks(rows, 800)
+        self.assertTrue(len(parts) > 1 and all(p.startswith("| Filter | Max |") for p in parts))
+        self.assertEqual(sum(p.count("| filter ") for p in parts), 200)
 
     def test_checks_and_parsing(self):
         good = dict(claim=SENTENCE, quote=SENTENCE)

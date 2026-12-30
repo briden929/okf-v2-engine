@@ -27,7 +27,11 @@ if not keys and os.path.exists("/content/drive/MyDrive/okf_keys.txt"):
 assert keys.strip(), "No keys: add the LLM_KEYS secret or MyDrive/okf_keys.txt"
 
 ENGINE = "/content/okf-v2-engine"
-if not os.path.exists(ENGINE):
+if os.path.exists(ENGINE):       # an earlier cell run: take the newest code
+    subprocess.run(["git", "-C", ENGINE, "pull", "--ff-only"], check=False)
+    for name in [m for m in sys.modules if m == "run" or m.startswith("okf_v2")]:
+        del sys.modules[name]
+else:
     command = ["git"]
     token = secret("GITHUB_TOKEN")
     if token:   # sent as a header, so it is not saved in the clone

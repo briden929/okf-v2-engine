@@ -10,9 +10,10 @@ import yaml
 
 # one name for the same ingredient across books (extend as you find more)
 ALIASES = {
-    "vitamin b3": "niacinamide", "nicotinamide": "niacinamide", "ascorbic acid": "vitamin c",
-    "l-ascorbic acid": "vitamin c", "tocopherol": "vitamin e", "alpha-tocopherol": "vitamin e",
-    "tio2": "titanium dioxide", "zno": "zinc oxide", "ha": "hyaluronic acid",
+    # only names for the same substance. Families stay separate: vitamin B3 also means niacin,
+    # vitamin E and vitamin C include derivatives, and "HA" has other meanings.
+    "nicotinamide": "niacinamide", "l-ascorbic acid": "ascorbic acid",
+    "tio2": "titanium dioxide", "zno": "zinc oxide",
     "sls": "sodium lauryl sulfate", "sodium lauryl sulphate": "sodium lauryl sulfate",
     "aha": "alpha hydroxy acids", "ahas": "alpha hydroxy acids",
     "alpha-hydroxy acids": "alpha hydroxy acids", "alpha hydroxy acid": "alpha hydroxy acids",
@@ -51,7 +52,7 @@ def build(results, out, report):
     bundle = out / "OKF_V2"
     if bundle.exists():
         shutil.rmtree(bundle)                       # rebuilt from the cache every time
-    facts, rejected, search, pages = [], [], [], {}
+    facts, rejected, held, search, pages = [], [], [], [], {}
     groups = {k: collections.defaultdict(list) for k in KINDS}
     names = {k: {} for k in KINDS}
 
@@ -67,7 +68,8 @@ def build(results, out, report):
                                   original=unit["path"]),
               f"# {unit['book']} - {unit['locator']}\n\n{unit['text']}")
         search.append(dict(path=page, book=unit["book"], locator=unit["locator"], text=unit["text"]))
-        rejected += [dict(r, **where) for r in refused]
+        for r in refused:
+            (held if r["reason"].startswith("held") else rejected).append(dict(r, **where))
         for f in accepted:
             fact = dict(id=f"F{len(facts) + 1:06d}", **f, **where)
             facts.append(fact)
@@ -124,6 +126,7 @@ def build(results, out, report):
     dump_lines(bundle / "facts.jsonl", facts)
     dump_lines(bundle / "search.jsonl", search)
     dump_lines(bundle / "review" / "rejected.jsonl", rejected)
+    dump_lines(bundle / "review" / "held.jsonl", held)
 
     books = sorted({u["book"] for u, _, _ in results})
     head = yaml.safe_dump(dict(okf_version="0.1"), sort_keys=False)
@@ -140,7 +143,7 @@ def build(results, out, report):
 
     report.update(books=len(books), units=len(results), facts=len(facts),
                   facts_double_checked=sum(bool(f["checked_by"]) for f in facts),
-                  facts_rejected=len(rejected), ingredients=len(groups["ingredients"]),
+                  facts_rejected=len(rejected), facts_held_for_review=len(held), ingredients=len(groups["ingredients"]),
                   conditions=len(groups["conditions"]), topics=len(groups["topics"]),
                   number_differences=len(conflicts))
     (out / "REPORT.json").write_text(json.dumps(report, indent=2, ensure_ascii=False),

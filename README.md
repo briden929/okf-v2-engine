@@ -10,7 +10,7 @@ knowledge base with many LLM API keys. PDFs are not read again and no OCR is run
 | Audit | finds every book (folder `03_OKF` or `*_OKF.zip`), skips tables of contents, reference lists, empty and unreliable-OCR pages |
 | Clean | removes repeated headers, page numbers, hyphenation, duplicate text copies; words are not rewritten |
 | Extract | a model writes atomic facts, each with an exact quote, type, evidence type, ingredients, conditions |
-| Verify | code rejects a fact whose quote is not in the page, whose numbers are not in the quote, or that drops a negation; a second model call checks meaning |
+| Verify | code rejects a fact whose quote is not in the page, whose numbers or units differ from the quote, or that drops a negation, limit (up to, at least), hedge (may) or study setting (in vitro); a second model call checks meaning, and a fact without a clear yes is held in `review/held.jsonl` |
 | Consolidate | one concept file per ingredient / condition / topic across all books, with page citations; differing percentages are listed |
 | Build | `OKF_V2/` + `OKF_V2.zip`, `facts.jsonl`, `search.jsonl`, `review/`, `REPORT.json` |
 
@@ -40,7 +40,7 @@ Run the same command again after a stop: finished pages come from the cache.
 ## Check before you trust it
 
 - Facts are machine-checked, not reviewed by a person. Read a sample against the book pages.
-- Tables are not compared with the page images.
+- Tables are not compared with the page images. Text OCR'd from page images is only held for review.
 - The page text is sent to the API providers you list. Some free tiers may keep or train on it.
 - The books belong to their publishers. Keep the results private unless you have a licence.
 
