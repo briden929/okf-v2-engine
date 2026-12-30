@@ -6,6 +6,8 @@ import time
 
 import requests
 
+from .providers import KNOWN, PREFIXES
+
 # provider -> (base url, model name patterns tried in order against the /models list)
 PROVIDERS = {
     "openai": ("https://api.openai.com/v1", [r"mini", r"gpt"]),
@@ -24,6 +26,11 @@ PROVIDERS = {
     "anthropic": ("https://api.anthropic.com/v1", []),
     "custom": (None, [r"."]),                                  # any OpenAI-compatible server
 }
+RPM = {}
+for _name, (_url, _models, _rpm) in KNOWN.items():
+    RPM[_name] = _rpm
+    _base, _patterns = PROVIDERS.get(_name, (_url, [r"flash|llama|qwen|gemma|mistral|gpt-oss|deepseek"]))
+    PROVIDERS[_name] = (_base, [rf"^{re.escape(m)}$" for m in _models] + _patterns)
 ANTHROPIC_MODEL = "claude-opus-5-6"
 NOT_CHAT = re.compile(r"embed|whisper|tts|audio|image|vision-only|guard|moderation|rerank|transcri", re.I)
 
@@ -50,6 +57,15 @@ class Key:
         self.name = f"{provider}#{number}"                     # never the key itself
         self.ready_at, self.dead, self.busy = 0.0, "", 0
         self.ok = self.errors = self.limited = self.strikes = 0
+        self.gap = 60 / RPM[provider] if RPM.get(provider) else 0     # stay under the free limit
+
+
+def detect(secret):
+    """provider for a key pasted without a 'provider:' prefix, or ''."""
+    for prefixes, provider in PREFIXES:
+        if secret.startswith(prefixes):
+            return provider
+    return ""
 
 
 def parse_keys(text):
@@ -60,9 +76,12 @@ def parse_keys(text):
         if not line:
             continue
         head, *options = line.split()
-        if ":" not in head:
-            raise ValueError(f"line {number}: expected provider:API_KEY")
-        provider, secret = head.split(":", 1)
+        provider, _, secret = head.partition(":")
+        if provider.lower() not in PROVIDERS:
+            found = detect(head)                      # a bare key, as copied from the website
+            if not found:
+                raise ValueError(f"line {number}: unknown key type, write provider:API_KEY")
+            provider, secret = found, head
         extra = dict(o.split("=", 1) for o in options if "=" in o)
         if secret:
             keys.append(Key(provider.lower(), secret, extra.get("model"), extra.get("url"), number))
@@ -101,6 +120,7 @@ class Pool:
                 if ready:
                     key = min(ready, key=lambda k: (k.name in avoid, k.busy, k.ok + k.errors))
                     key.busy += 1
+                    key.ready_at = now + key.gap
                     return key
                 wait = min(k.ready_at for k in alive) - now
             self.sleep(min(max(wait, 0.1), 30))
@@ -113,6 +133,10 @@ class Pool:
             return key.model
         r = requests.get(f"{key.url}/models", headers={"Authorization": f"Bearer {key.key}"},
                          timeout=60)
+        listed = KNOWN.get(key.provider, (None, [], 0))[1]
+        if r.status_code not in (200, 401, 402, 403) and listed:
+            key.model = listed[0]                    # this server has no model list
+            return key.model
         r.raise_for_status()
         data = r.json()
         rows = data.get("data", data) if isinstance(data, dict) else data

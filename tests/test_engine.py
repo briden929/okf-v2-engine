@@ -148,6 +148,12 @@ class EngineTest(unittest.TestCase):
         with self.assertRaises(AllKeysDead):
             Pool(parse_keys(f"custom:BAD {self.url} model=m")).json("s", "u")
 
+    def test_bare_keys_are_recognised_and_paced(self):
+        keys = parse_keys("hub_abc\ngsk_abc\nAIzaabc\nsk-or-abc\n")
+        self.assertEqual([k.provider for k in keys], ["sybil", "groq", "gemini", "openrouter"])
+        self.assertEqual(keys[0].url, "https://api.hub.sybil.com/v1")
+        self.assertAlmostEqual(keys[0].gap, 60 / 9)
+
     def test_units_and_qualifiers(self):
         for claim, quote in [
                 ("The dose is 5 mg per application.", "The dose is 5 g per application."),

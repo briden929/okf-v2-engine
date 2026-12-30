@@ -1,4 +1,5 @@
-# One key per line:  provider:API_KEY [model=NAME] [url=BASE_URL]
+# One key per line. A bare key works when its start shows the provider (hub_, gsk_, AIza, sk-or-, ...).
+# Otherwise:  provider:API_KEY [model=NAME] [url=BASE_URL]
 # Copy to keys.txt (Drive or Colab Secret LLM_KEYS). Never commit real keys.
 #
 # groq:PASTE_KEY
