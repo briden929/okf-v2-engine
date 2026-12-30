@@ -1,0 +1,12 @@
+# never commit keys, book text or results
+keys*.txt
+!keys.example.txt
+*.env
+.env
+cache/
+v2_out/
+REPORT.json
+*.zip
+*.pdf
+*.epub
+__pycache__/

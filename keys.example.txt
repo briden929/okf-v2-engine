@@ -1,0 +1,15 @@
+# One key per line:  provider:API_KEY [model=NAME] [url=BASE_URL]
+# Copy to keys.txt (Drive or Colab Secret LLM_KEYS). Never commit real keys.
+#
+# groq:PASTE_KEY
+# gemini:PASTE_KEY
+# openrouter:PASTE_KEY
+# mistral:PASTE_KEY
+# cerebras:PASTE_KEY
+# nvidia:PASTE_KEY
+# deepseek:PASTE_KEY
+# together:PASTE_KEY
+# openai:PASTE_KEY model=NAME
+# anthropic:PASTE_KEY
+# cloudflare:PASTE_KEY url=https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1
+# custom:PASTE_KEY url=https://your-server.example/v1 model=NAME
