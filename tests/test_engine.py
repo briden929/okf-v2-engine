@@ -38,12 +38,16 @@ class Fake(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if "NOMODEL" in self.headers.get("Authorization", ""):
+            return self.reply(200, {"data": [{"id": "only-embed"}]})
         self.reply(200, {"data": [{"id": "text-embed"}, {"id": "test-chat"}]})
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["content-length"])))
         key = self.headers.get("x-api-key") or self.headers["Authorization"].split()[1]
         Fake.calls.append((key, self.path, request, dict(self.headers)))
+        if key == "BUSY":
+            return self.reply(503, {"error": "queue full"})
         if key == "BAD":
             return self.reply(401, {"error": "bad key BAD"})
         if key == "SLOW" and sum(c[0] == "SLOW" for c in Fake.calls) == 1:
@@ -169,6 +173,16 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(keys[1].key.startswith("cfat_"))
         self.assertEqual(len(warnings), 1)              # the unnamed sk- key is not guessed
         self.assertNotIn("uuuu", warnings[0])
+
+    def test_useless_keys_hand_over_to_a_good_one(self):
+        pool = Pool(parse_keys(f"custom:NOMODEL {self.url}\ncustom:BUSY {self.url} model=m\n"
+                               f"custom:BAD {self.url} model=m\ncustom:GOOD {self.url}"))
+        for _ in range(6):
+            reply, model = pool.json("sys", "Niacinamide page")
+            self.assertEqual(model, "custom/test-chat")
+        self.assertIn("no usable model", pool.keys[0].dead)
+        self.assertEqual(sum(c[0] == "BUSY" for c in Fake.calls), 1)   # rests after failing
+        self.assertIn("2 dropped", pool.summary())
 
     def test_units_and_qualifiers(self):
         for claim, quote in [

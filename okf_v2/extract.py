@@ -106,6 +106,10 @@ def extract(pool, unit, judge=True):
         reply, model = pool.json(SYSTEM, f"Book: {unit['book']}\nWhere: {unit['locator']}\n"
                                          f"<passage>\n{piece}\n</passage>")
         found = reply.get("facts")
+        if found == [] and len(piece) > 1500:     # a full page with nothing: ask a second time
+            reply, model = pool.json(SYSTEM, f"Book: {unit['book']}\nWhere: {unit['locator']}\n"
+                                             f"<passage>\n{piece}\n</passage>")
+            found = reply.get("facts")
         if not isinstance(found, list):           # not cached, so it is tried again next run
             raise ValueError("model reply has no 'facts' list")
         good = []

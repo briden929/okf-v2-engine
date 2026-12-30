@@ -43,6 +43,10 @@ class UnitFailed(RuntimeError):
     """This one request could not be completed; other requests may still work."""
 
 
+class KeyUnusable(RuntimeError):
+    """This key cannot serve any request; use another one."""
+
+
 class Key:
     def __init__(self, provider, key, model=None, url=None, number=0):
         if provider not in PROVIDERS:
@@ -57,6 +61,7 @@ class Key:
         self.name = f"{provider}#{number}"                     # never the key itself
         self.ready_at, self.dead, self.busy = 0.0, "", 0
         self.fixed, self.bad_models = bool(model), set()
+        self.fails, self.latency = 0, 0.0              # fails in a row, seconds per reply
         self.ok = self.errors = self.limited = self.strikes = 0
         self.gap = 60 / RPM[provider] if RPM.get(provider) else 0     # stay under the free limit
 
@@ -161,7 +166,7 @@ def parse_json(text):
 
 
 class Pool:
-    def __init__(self, keys, timeout=180, attempts=8, sleep=time.sleep):
+    def __init__(self, keys, timeout=90, attempts=12, sleep=time.sleep):
         if not keys:
             raise ValueError("no API keys given")
         self.keys, self.timeout, self.attempts, self.sleep = keys, timeout, attempts, sleep
@@ -176,12 +181,33 @@ class Pool:
                 now = time.time()
                 ready = [k for k in alive if k.ready_at <= now]
                 if ready:
-                    key = min(ready, key=lambda k: (k.name in avoid, k.busy, k.ok + k.errors))
+                    key = min(ready, key=lambda k: (k.name in avoid, k.fails, k.busy, k.latency,
+                                                    k.ok + k.errors))
                     key.busy += 1
                     key.ready_at = now + key.gap
                     return key
                 wait = min(k.ready_at for k in alive) - now
-            self.sleep(min(max(wait, 0.1), 30))
+            self.sleep(min(max(wait, 0.1), 5))
+
+    def _rest(self, key, seconds=10):
+        """A failing key waits longer each time, so healthy keys get the work."""
+        key.fails += 1
+        key.ready_at = time.time() + min(seconds * 2 ** (key.fails - 1), 600)
+        if key.fails >= 6 and not key.ok:
+            key.dead = "failed 6 times and never worked"
+
+    def summary(self):
+        now = time.time()
+        with self.lock:
+            dead = [k for k in self.keys if k.dead]
+            resting = [k for k in self.keys if not k.dead and k.ready_at > now + 2]
+            used = {}
+            for k in self.keys:
+                if k.ok:
+                    used[k.provider] = used.get(k.provider, 0) + k.ok
+        best = ", ".join(f"{p} {n}" for p, n in sorted(used.items(), key=lambda x: -x[1])[:6])
+        return (f"keys: {len(self.keys) - len(dead) - len(resting)} ready, {len(resting)} resting, "
+                f"{len(dead)} dropped | replies: {best or 'none yet'}")
 
     def _pick_model(self, key):
         if key.model:
@@ -201,13 +227,15 @@ class Pool:
         rows = data.get("data", data) if isinstance(data, dict) else data
         ids = [str(m.get("id", "")).removeprefix("models/") for m in rows]
         ids = [i for i in ids if i and not NOT_CHAT.search(i) and i not in key.bad_models]
-        for pattern in PROVIDERS[key.provider][1]:
+        anything = [r"flash|llama|qwen|gemma|mistral|gpt-oss|deepseek|glm|kimi|mimo|nemotron|command|gpt",
+                    r"."]
+        for pattern in PROVIDERS[key.provider][1] + anything:
             found = sorted(i for i in ids if re.search(pattern, i, re.I))
             if found:
                 key.model = found[-1]
                 return key.model
         key.dead = "no usable model listed; add model=NAME"
-        raise UnitFailed(f"{key.name}: {key.dead}")
+        raise KeyUnusable(f"{key.name}: {key.dead}")
 
     def _send(self, key, model, system, user):
         if key.provider == "anthropic":
@@ -245,12 +273,15 @@ class Pool:
             tried.add(key.name)
             try:
                 model = self._pick_model(key)
+                began = time.time()
                 r = self._send(key, model, system, user)
                 status = r.status_code
                 if status == 200:
                     value = parse_json(self._text(key, r.json()))
                     key.ok += 1
-                    key.strikes = 0
+                    key.strikes = key.fails = 0
+                    took = time.time() - began
+                    key.latency = took if not key.latency else 0.7 * key.latency + 0.3 * took
                     return value, f"{key.provider}/{model}"
                 last = f"{key.name} HTTP {status}: {r.text[:200]}".replace(key.key, "***")
                 key.errors += 1
@@ -280,8 +311,10 @@ class Pool:
                     if bad_requests >= 3:
                         raise UnitFailed(last)
                 else:
-                    key.ready_at = time.time() + 5
+                    self._rest(key, 5)
                 failures += 1
+            except KeyUnusable as e:
+                last = str(e)
             except requests.HTTPError as e:              # from the /models call
                 key.errors += 1
                 failures += 1
@@ -291,16 +324,17 @@ class Pool:
                     key.dead = last
                     failures -= 1
                 else:
-                    key.ready_at = time.time() + 30
+                    self._rest(key, 30)
             except requests.RequestException as e:
                 key.errors += 1
                 failures += 1
-                key.ready_at = time.time() + 10
+                self._rest(key)                          # timeout = stuck in a queue
                 last = f"{key.name} network: {type(e).__name__}"
             except (ValueError, KeyError, IndexError, TypeError) as e:
                 key.errors += 1
                 failures += 1
                 last = f"{key.name} bad reply: {e}".replace(key.key, "***")
+                self._rest(key, 2)
             finally:
                 with self.lock:
                     key.busy -= 1

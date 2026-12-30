@@ -42,7 +42,7 @@ def run(args, keys_text):
         return None
 
     pool = Pool(parse_keys(keys_text))
-    workers = args.workers or min(8, 2 * len(pool.keys))     # --workers overrides
+    workers = args.workers or max(2, min(32, len(pool.keys)))     # --workers overrides
     judge = not args.no_judge
     done, failed, todo = {}, [], []
     for i, unit in enumerate(units):
@@ -66,33 +66,42 @@ def run(args, keys_text):
 
     started, stop, count = time.time(), "", 0
     executor = ThreadPoolExecutor(max_workers=workers)
-    queue, running = iter(todo), {}
+    queue, running, again = list(todo), {}, set()
     try:
         while True:
             while len(running) < workers and not stop:
-                i = next(queue, None)
-                if i is None:
+                if not queue:
                     break
+                i = queue.pop(0)
                 running[executor.submit(work, i)] = i
             if not running:
                 break
             ready, _ = wait(running, return_when=FIRST_COMPLETED)
             for future in ready:
                 i = running.pop(future)
-                count += 1
                 try:
                     _, accepted, rejected = future.result()
                     done[i] = (accepted, rejected)
+                    count += 1
                     status = f"+{len(accepted)} facts, {len(rejected)} rejected"
                 except AllKeysDead as e:
                     stop, status = f"all keys stopped working: {e}", "stopped"
                 except Exception as e:              # one bad page must not end a long run
+                    if i not in again:              # once more at the end, with other keys
+                        again.add(i)
+                        queue.append(i)
+                        print(f"  will retry later: {units[i]['locator'][:45]} ({str(e)[:100]})",
+                              flush=True)
+                        continue
+                    count += 1
                     failed.append(dict(book=units[i]["book"], locator=units[i]["locator"],
                                        error=str(e)[:300]))
                     status = f"FAILED {str(e)[:120]}"
-                rate = count / max(time.time() - started, 1)
+                rate = max(count, 1) / max(time.time() - started, 1)
                 print(f"[{count}/{len(todo)}] {units[i]['folder'][:30]} | {units[i]['locator'][:45]} "
                       f"| {status} | ~{int((len(todo) - count) / rate / 60)} min left", flush=True)
+                if count and count % 25 == 0:
+                    print("  " + pool.summary(), flush=True)
     except KeyboardInterrupt:
         stop = "stopped by you"
         print("\nStopping: building the bundle from what is finished...", flush=True)
@@ -106,8 +115,7 @@ def run(args, keys_text):
     report = build(results, out, report)
     print("\n" + json.dumps({k: v for k, v in report.items() if k not in ("failed", "keys")},
                             indent=2, ensure_ascii=False))
-    for row in report["keys"]:
-        print("  ", row)
+    print("  ", pool.summary())
     if not report["complete"]:
         print("\nNOT complete. Run the same command again: finished pages come from the cache.")
     print(f"\nBundle: {out / 'OKF_V2'}\nZIP:    {out / 'OKF_V2.zip'}")
