@@ -1,5 +1,5 @@
 # ONE COLAB CELL. Before running, add in Colab Secrets (key icon, "Notebook access" on):
-#   GITHUB_TOKEN  - fine-grained token, read-only "Contents" on the okf-v2-engine repo only
+#   GITHUB_TOKEN  - only needed if the repo is made private again
 #   LLM_KEYS      - your keys, one per line (see keys.example.txt)
 #                   or put them in MyDrive/okf_keys.txt instead
 import base64, os, subprocess, sys
