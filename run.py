@@ -31,7 +31,13 @@ def run(args, keys_text):
     for name, kind, path in bundles:
         found, junk = load_book(name, kind, path)
         print(f"{name}: {len(found)} pages/topics to use, skipped {dict(junk)}", flush=True)
-        units += found[:args.limit] if args.limit else found
+        found = found[:args.limit] if args.limit else found
+        if args.skip_image_ocr:                  # their facts are only ever held for review
+            images = sum(1 for u in found if u.get("unchecked_ocr"))
+            found = [u for u in found if not u.get("unchecked_ocr")]
+            if images:
+                print(f"  not sent: {images} image-OCR section(s)", flush=True)
+        units += found
         skipped += junk
     if not units:
         sys.exit("Nothing to process (no 'Page' or 'topic' files with text).")
@@ -136,6 +142,8 @@ def arguments(argv=None):
     p.add_argument("--limit", type=int, default=30, help="pages per book (pilot). 0 = all")
     p.add_argument("--workers", type=int, default=0)
     p.add_argument("--no-judge", action="store_true", help="skip the second checking call")
+    p.add_argument("--skip-image-ocr", action="store_true",
+                   help="do not spend requests on unchecked OCR text from page images")
     p.add_argument("--dry-run", action="store_true", help="only count pages and tokens")
     return p.parse_args(argv)
 

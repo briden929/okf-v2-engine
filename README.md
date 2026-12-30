@@ -40,7 +40,7 @@ Run the same command again after a stop: finished pages come from the cache.
 ## Check before you trust it
 
 - Facts are machine-checked, not reviewed by a person. Read a sample against the book pages.
-- Tables are not compared with the page images. Text OCR'd from page images is only held for review.
+- Tables are not compared with the page images. Text OCR'd from page images is only held for review; `--skip-image-ocr` spends no requests on it.
 - The page text is sent to the API providers you list. Some free tiers may keep or train on it.
 - The books belong to their publishers. Keep the results private unless you have a licence.
 

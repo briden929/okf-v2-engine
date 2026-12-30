@@ -4,6 +4,7 @@ import re
 import sys
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import unittest
 import zipfile
@@ -24,6 +25,7 @@ PAGE = ("Niacinamide is a form of vitamin B3 that is widely used in topical prod
 
 
 class Fake(BaseHTTPRequestHandler):
+    open = 0
     calls = []
 
     def log_message(self, *a):
@@ -49,6 +51,13 @@ class Fake(BaseHTTPRequestHandler):
         Fake.calls.append((key, self.path, request, dict(self.headers)))
         if key == "HANG":
             time.sleep(1.5)
+        if key.startswith("SLOT"):
+            Fake.open += 1
+            busy = Fake.open > 8
+            time.sleep(0.05)
+            Fake.open -= 1
+            if busy:
+                return self.reply(429, {"error": "you can run 8 requests at a time"})
         if key == "BUSY":
             return self.reply(503, {"error": "queue full"})
         if key == "BAD":
@@ -194,6 +203,18 @@ class EngineTest(unittest.TestCase):
         _, model = pool.json("sys", "Niacinamide page")
         self.assertEqual(model, "custom/fast")
         self.assertLess(time.time() - began, 1.2)
+        pool.close()
+
+    def test_provider_limit_on_open_requests(self):
+        keys = parse_keys("\n".join(f"custom:SLOT{i} {self.url} model=m" for i in range(7)))
+        for k in keys:
+            k.provider, k.gap = "sybil", 0
+        Fake.open = 0
+        pool = Pool(keys, hedge_after=0)
+        with ThreadPoolExecutor(max_workers=32) as ex:
+            replies = list(ex.map(lambda _: pool.json("sys", "Niacinamide page"), range(32)))
+        self.assertEqual(len(replies), 32)
+        self.assertEqual(sum(k.limited for k in pool.keys), 0)
         pool.close()
 
     def test_units_and_qualifiers(self):

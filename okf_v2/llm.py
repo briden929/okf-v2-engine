@@ -166,6 +166,10 @@ def parse_json(text):
     raise ValueError("no JSON object in the reply")
 
 
+# requests a provider accepts at the same time: (per key, all its keys together)
+LIMITS = {"sybil": (2, 8)}
+
+
 class Pool:
     def __init__(self, keys, timeout=90, attempts=12, sleep=time.sleep, hedge_after=25,
                  deadline=180):
@@ -176,22 +180,41 @@ class Pool:
         self.hedge_after, self.deadline = hedge_after, deadline
         self.hedger = ThreadPoolExecutor(max_workers=96)
 
+    def _free(self, key):
+        """False while the provider already has as many requests open as it allows."""
+        if key.provider not in LIMITS:
+            return True
+        per_key, together = LIMITS[key.provider]
+        return key.busy < per_key and \
+            sum(k.busy for k in self.keys if k.provider == key.provider) < together
+
+    def _spare(self):
+        now = time.time()
+        with self.lock:
+            return any(not k.dead and not k.busy and k.ready_at <= now and self._free(k)
+                       for k in self.keys)
+
     def _take(self, avoid):
+        """(key, seconds spent queueing for a free slot)."""
+        queued = 0.0
         while True:
             with self.lock:
                 alive = [k for k in self.keys if not k.dead]
                 if not alive:
                     raise AllKeysDead("; ".join(f"{k.name}: {k.dead}" for k in self.keys))
                 now = time.time()
-                ready = [k for k in alive if k.ready_at <= now]
+                rested = [k for k in alive if k.ready_at <= now]
+                ready = [k for k in rested if self._free(k)]
                 if ready:
                     key = min(ready, key=lambda k: (k.name in avoid, k.fails, k.busy, k.latency,
                                                     k.ok + k.errors))
                     key.busy += 1
                     key.ready_at = now + key.gap
-                    return key
-                wait = min(k.ready_at for k in alive) - now
-            self.sleep(min(max(wait, 0.1), 5))
+                    return key, queued
+                wait = 0.2 if rested else min(k.ready_at for k in alive) - now
+            pause = min(max(wait, 0.1), 5)
+            self.sleep(pause)
+            queued += pause if rested else 0.0
 
     def _rest(self, key, seconds=10):
         """A failing key waits longer each time, so healthy keys get the work."""
@@ -277,8 +300,8 @@ class Pool:
         if not self.hedge_after or len(self.keys) < 2:
             return self._ask(system, user)
         first = self.hedger.submit(self._ask, system, user)
-        if wait([first], timeout=self.hedge_after).done:
-            return first.result()
+        if wait([first], timeout=self.hedge_after).done or not self._spare():
+            return first.result()                   # no idle key: a second request only adds load
         pending, error = {first, self.hedger.submit(self._ask, system, user)}, None
         while pending:
             done, pending = wait(pending, return_when=FIRST_COMPLETED)
@@ -296,7 +319,8 @@ class Pool:
         tried, last, failures, bad_requests = set(), "", 0, 0
         end = time.time() + self.deadline
         while failures < self.attempts and time.time() < end:
-            key = self._take(tried)
+            key, queued = self._take(tried)
+            end += queued                                # waiting in our own queue is not the page's fault
             tried.add(key.name)
             try:
                 model = self._pick_model(key)
@@ -317,6 +341,9 @@ class Pool:
                     continue
                 elif status == 429:                      # waiting is not a failure of the request
                     key.limited += 1
+                    if re.search(r"at a time|at once|concurren", r.text, re.I):
+                        key.ready_at = time.time() + 5   # too many open requests, the key is fine
+                        continue
                     key.strikes += 1
                     try:
                         wait = float(r.headers.get("retry-after", ""))
