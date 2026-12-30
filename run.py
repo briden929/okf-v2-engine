@@ -42,7 +42,7 @@ def run(args, keys_text):
         return None
 
     pool = Pool(parse_keys(keys_text))
-    workers = args.workers or min(8, 2 * len(pool.keys))
+    workers = args.workers or min(8, 2 * len(pool.keys))     # --workers overrides
     judge = not args.no_judge
     done, failed, todo = {}, [], []
     for i, unit in enumerate(units):

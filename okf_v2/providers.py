@@ -59,3 +59,11 @@ PREFIXES = [
     (('mstrl_',), 'mistral'),
     (('sk-bl-',), 'bazaarlink'),
 ]
+
+# a website address or name in a comment tells the provider of the keys below it
+HINTS = {
+    "onerouter.pro": "infron", "infron.ai": "infron", "z.ai": "zhipu", "bigmodel.cn": "zhipu",
+    "build.nvidia.com": "nvidia", "aistudio.google.com": "gemini", "googleapis.com": "gemini",
+    "cohere.com": "cohere", "api.navy": "navy", "llm7.io": "llm7", "together.xyz": "together",
+    "hub.sybil.com": "sybil", "sybil.com": "sybil", "ollma": "ollama",
+}

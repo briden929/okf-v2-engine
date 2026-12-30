@@ -154,6 +154,22 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(keys[0].url, "https://api.hub.sybil.com/v1")
         self.assertAlmostEqual(keys[0].gap, 60 / 9)
 
+    def test_mixed_paste_like_the_rotator(self):
+        account, warnings = "a" * 32, []
+        paste = "\n".join([
+            "# 1 === someone@example.com ===", "coa_" + "x" * 30, f"{account}:cfat_" + "y" * 30,
+            "sk-or-v1-" + "z" * 30, "AQ." + "q" * 30, "cohere:" + "c" * 30, "tokenreply:sk-" + "t" * 30,
+            "b" * 32 + ".secretpart12", "# [z.ai](https://z.ai)", "d" * 32 + ".secretpart34",
+            "https://siliconflow.com/keys", "sk-" + "s" * 40, "# 2 === other ===", "sk-" + "u" * 40,
+            '"hub_' + "h" * 30 + '",', "coa_" + "x" * 30])
+        keys = parse_keys(paste, warn=warnings.append)
+        self.assertEqual([k.provider for k in keys], ["coarena", "cloudflare", "openrouter", "gemini",
+                         "cohere", "tokenreply", "zhipu", "zhipu", "siliconflow", "sybil"])
+        self.assertIn(account, keys[1].url)
+        self.assertTrue(keys[1].key.startswith("cfat_"))
+        self.assertEqual(len(warnings), 1)              # the unnamed sk- key is not guessed
+        self.assertNotIn("uuuu", warnings[0])
+
     def test_units_and_qualifiers(self):
         for claim, quote in [
                 ("The dose is 5 mg per application.", "The dose is 5 g per application."),
@@ -209,8 +225,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(parse_json('<think>{x}</think> Sure: {"a": 1} bye'), {"a": 1})
         with self.assertRaises(ValueError):
             parse_keys("custom:abc url=http://evil.example.com/v1")
-        with self.assertRaises(ValueError):
-            parse_keys("nothing")
+        self.assertEqual(parse_keys("nothing", warn=lambda m: None), [])
 
 
 if __name__ == "__main__":

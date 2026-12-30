@@ -6,7 +6,7 @@ import time
 
 import requests
 
-from .providers import KNOWN, PREFIXES
+from .providers import HINTS, KNOWN, PREFIXES
 
 # provider -> (base url, model name patterns tried in order against the /models list)
 PROVIDERS = {
@@ -56,6 +56,7 @@ class Key:
         self.url = base.rstrip("/")
         self.name = f"{provider}#{number}"                     # never the key itself
         self.ready_at, self.dead, self.busy = 0.0, "", 0
+        self.fixed, self.bad_models = bool(model), set()
         self.ok = self.errors = self.limited = self.strikes = 0
         self.gap = 60 / RPM[provider] if RPM.get(provider) else 0     # stay under the free limit
 
@@ -68,23 +69,80 @@ def detect(secret):
     return ""
 
 
-def parse_keys(text):
-    """Lines of `provider:API_KEY [model=NAME] [url=BASE]`. '#' starts a comment."""
-    keys = []
+def _hint(text):
+    """provider named by a comment, heading or website line, or None."""
+    low = text.lower()
+    for word, provider in HINTS.items():
+        if re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", low):
+            return provider
+    for provider in PROVIDERS:
+        if provider != "custom" and re.search(rf"(?<![a-z0-9]){provider}(?![a-z0-9])", low):
+            return provider
+    return None
+
+
+def parse_keys(text, warn=print):
+    """Keys from a mixed paste, the way the llmapiworld rotator accepts them.
+
+    Bare keys, `provider:key`, `ACCOUNT_ID:token` (Cloudflare), headings and website lines that
+    name the provider of the keys below them. Lines that cannot be identified are skipped and
+    reported by number: a key is never sent to a provider it was not shown to belong to.
+    """
+    keys, skipped, seen = [], [], set()
+    context = account = None
     for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.split("#", 1)[0].strip()
+        line = raw.strip().strip("\"'").rstrip(",").strip("\"'")
         if not line:
             continue
-        head, *options = line.split()
-        provider, _, secret = head.partition(":")
-        if provider.lower() not in PROVIDERS:
-            found = detect(head)                      # a bare key, as copied from the website
-            if not found:
-                raise ValueError(f"line {number}: unknown key type, write provider:API_KEY")
-            provider, secret = found, head
+        cloudflare = re.search(r"dash\.cloudflare\.com/([0-9a-f]{32})", line, re.I)
+        if cloudflare:
+            account = cloudflare.group(1)
+        low = line.lower()
+        if line.startswith("#") or low.startswith(("http://", "https://")):
+            found = _hint(line)
+            if found or "===" in line:                # "=== name ===" starts a new account
+                context = found
+            continue
+        if low.startswith(("curl ", "-h ", "-d ", "--")):
+            continue
+        head, *options = line.split("#", 1)[0].split()
         extra = dict(o.split("=", 1) for o in options if "=" in o)
-        if secret:
-            keys.append(Key(provider.lower(), secret, extra.get("model"), extra.get("url"), number))
+        first, colon, rest = head.partition(":")
+        provider = secret = own_account = None
+        if colon and first.lower() in PROVIDERS:
+            provider, secret = first.lower(), rest
+        elif colon and re.fullmatch(r"[0-9a-f]{32}", first, re.I):
+            provider, secret, own_account = "cloudflare", rest, first
+        elif not options or extra:
+            if re.fullmatch(r"[0-9a-f]{32}", head, re.I) and context in (None, "cloudflare"):
+                account = head                        # an account id on its own line
+                continue
+            provider, secret = detect(head), head
+            if not provider and re.fullmatch(r"[0-9a-f]{32}\.[A-Za-z0-9_-]{8,}", head, re.I):
+                provider = "ollama" if context == "ollama" else "zhipu"
+            if not provider and context and re.fullmatch(r"[A-Za-z0-9_.-]{24,}", head):
+                provider = context
+        if not provider:
+            if len(line) >= 24 and " " not in line:
+                skipped.append(number)
+            else:
+                context = _hint(line) or context      # a short heading such as "siliconflow"
+            continue
+        url = extra.get("url")
+        if provider == "cloudflare" and not url:
+            if ":" in secret:                         # cloudflare:ACCOUNT:token
+                own_account, secret = secret.split(":", 1)
+            own_account = own_account or account
+            if not own_account:
+                skipped.append(number)
+                continue
+            url = f"https://api.cloudflare.com/client/v4/accounts/{own_account}/ai/v1"
+        if secret and (provider, secret, url) not in seen:
+            seen.add((provider, secret, url))
+            keys.append(Key(provider, secret, extra.get("model"), url, number))
+    if skipped:
+        warn(f"Skipped {len(skipped)} line(s), provider unknown (write provider:KEY): "
+             f"line {', '.join(map(str, skipped))}")
     return keys
 
 
@@ -134,6 +192,7 @@ class Pool:
         r = requests.get(f"{key.url}/models", headers={"Authorization": f"Bearer {key.key}"},
                          timeout=60)
         listed = KNOWN.get(key.provider, (None, [], 0))[1]
+        listed = [m for m in listed if m not in key.bad_models]
         if r.status_code not in (200, 401, 402, 403) and listed:
             key.model = listed[0]                    # this server has no model list
             return key.model
@@ -141,13 +200,14 @@ class Pool:
         data = r.json()
         rows = data.get("data", data) if isinstance(data, dict) else data
         ids = [str(m.get("id", "")).removeprefix("models/") for m in rows]
-        ids = [i for i in ids if i and not NOT_CHAT.search(i)]
+        ids = [i for i in ids if i and not NOT_CHAT.search(i) and i not in key.bad_models]
         for pattern in PROVIDERS[key.provider][1]:
             found = sorted(i for i in ids if re.search(pattern, i, re.I))
             if found:
                 key.model = found[-1]
                 return key.model
-        raise UnitFailed(f"{key.name}: no usable model listed; add model=NAME")
+        key.dead = "no usable model listed; add model=NAME"
+        raise UnitFailed(f"{key.name}: {key.dead}")
 
     def _send(self, key, model, system, user):
         if key.provider == "anthropic":
@@ -196,6 +256,7 @@ class Pool:
                 key.errors += 1
                 if status in (401, 402, 403):
                     key.dead = f"HTTP {status} (bad key or no credit)"
+                    continue
                 elif status == 429:                      # waiting is not a failure of the request
                     key.limited += 1
                     key.strikes += 1
@@ -208,7 +269,12 @@ class Pool:
                         key.dead = "rate limit never recovered"
                     continue
                 elif status == 404:
-                    key.dead = f"HTTP 404: model '{model}' or url not found"
+                    key.bad_models.add(model)
+                    if key.fixed or key.provider == "anthropic" or len(key.bad_models) >= 4:
+                        key.dead = f"HTTP 404: model '{model}' or url not found"
+                    else:
+                        key.model = None                  # try the provider's next model
+                    continue
                 elif status in (400, 413, 422):          # usually the request, not the key
                     bad_requests += 1
                     if bad_requests >= 3:
@@ -223,6 +289,7 @@ class Pool:
                 last = f"{key.name} /models HTTP {code}"
                 if code in (401, 402, 403, 404):
                     key.dead = last
+                    failures -= 1
                 else:
                     key.ready_at = time.time() + 30
             except requests.RequestException as e:
