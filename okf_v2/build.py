@@ -4,9 +4,13 @@ import json
 import re
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
+
+from .extract import cache_name
+from .sources import find_bundles, load_book
 
 # one name for the same ingredient across books (extend as you find more)
 ALIASES = {
@@ -46,7 +50,28 @@ def dump_lines(path, rows):
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def build(results, out, report):
+def combine(okf_books, folders, cache, out, judge=True, limit=0, say=print):
+    """One knowledge base from the cached pages of many books. No API calls."""
+    def cached(unit):
+        file = Path(cache) / cache_name(unit, judge)
+        if not file.exists():
+            return None
+        saved = json.loads(file.read_text(encoding="utf-8"))
+        return unit, saved["accepted"], saved["rejected"]
+
+    results, started = [], time.time()
+    with ThreadPoolExecutor(max_workers=16) as readers:        # many small files on Drive
+        for number, folder in enumerate(folders, 1):
+            before = len(results)
+            for name, kind, path in find_bundles(Path(okf_books) / folder):
+                units = load_book(name, kind, path)[0]
+                results += filter(None, readers.map(cached, units[:limit] if limit else units))
+            say(f"  [{number}/{len(folders)}] {folder}: {len(results) - before} pages from cache "
+                f"({(time.time() - started) / 60:.0f} min)")
+    return build(results, out, dict(books_in_run=len(folders)), say)
+
+
+def build(results, out, report, say=lambda text: None):
     """results: [(unit, accepted, rejected)] in book order."""
     out = Path(out)
     bundle = out / "OKF_V2"
@@ -80,6 +105,7 @@ def build(results, out, report):
                         names[kind].setdefault(key, name)
                         groups[kind][key].append(fact)
 
+    say(f"  writing concept files: {sum(map(len, groups.values())):,}")
     conflicts = []
     for kind, type_ in KINDS.items():
         listing, used = [], set()
@@ -148,5 +174,6 @@ def build(results, out, report):
                   number_differences=len(conflicts))
     (out / "REPORT.json").write_text(json.dumps(report, indent=2, ensure_ascii=False),
                                      encoding="utf-8")
+    say("  making the ZIP")
     shutil.make_archive(str(out / "OKF_V2"), "zip", bundle)
     return report
