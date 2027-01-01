@@ -34,6 +34,7 @@ KNOWN = {
     'zenllm': ('https://api.zenllm.org/v1', ['deepseek-v4.1-flash-1214:free', 'hy4.1-flash:free'], 60),
     'sybil': ('https://api.hub.sybil.com/v1', ['google/gemma-4-31B-it', 'deepseek-ai/DeepSeek-V4.1-Flash-1214'], 9),
     'cantrustai': ('https://api.cantrustai.xyz/v1', ['deepseek/deepseek-v4.1-flash', 'xiaomi/mimo-v2.6-flash', 'google/gemini-3.8-flash'], 15),
+    'apinex': ('https://apinex.bond/v1', ['free/deepseek-v4.1-flash', 'free/gpt-6-luna'], 5),
 }
 
 # the start of a key tells which provider it belongs to
@@ -44,6 +45,7 @@ PREFIXES = [
     (('sk-zenllm',), 'zenllm'),
     (('hub_',), 'sybil'),
     (('ctai_',), 'cantrustai'),
+    (('sk-apx',), 'apinex'),
     (('nvapi-',), 'nvidia'),
     (('ek-',), 'electronhub'),
     (('sk-orca-',), 'orcarouter'),
@@ -66,4 +68,5 @@ HINTS = {
     "build.nvidia.com": "nvidia", "aistudio.google.com": "gemini", "googleapis.com": "gemini",
     "cohere.com": "cohere", "api.navy": "navy", "llm7.io": "llm7", "together.xyz": "together",
     "hub.sybil.com": "sybil", "sybil.com": "sybil", "ollma": "ollama",
+    "apinex.bond": "apinex",
 }
